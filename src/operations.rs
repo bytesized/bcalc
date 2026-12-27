@@ -133,9 +133,8 @@ pub fn exponentiate(
         let guess_numerator: BigInt = &span / 2 + &lower_bound;
         let guess = BigRational::new(guess_numerator.clone(), result_denomenator.clone());
 
-        // `(result) = radicand ^ (1 / degree)`. We can check our result be computing
-        // `result ^ degree = radicand` and checking the distance from radicand. In order
-        // to compute `floor(result)`, we want the closest number without going over.
+        // `result = radicand ^ (1 / degree)`. We can check our result be computing
+        // `result ^ degree = radicand` and checking the distance from radicand.
         let guessed_radicand = guess.clone().pow(&degree);
         if guessed_radicand == radicand {
             // We found the answer exactly. Return it.
