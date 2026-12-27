@@ -79,115 +79,84 @@ pub fn exponentiate(
     precision: u8,
     radix: u8,
 ) -> Result<BigRational, MathExecutionError> {
-    // Step 1: If necessary, convert `b^-(n/d)` to `(1/b)^(n/d)`.
+    // We ultimately want to compute `base^exponent`.
+
+    // Step 1: Convert `exponent` into `e_sign * e_numerator / e_denomenator`.
+    // Then get rid of `e_sign` either converting `base ^ (1 * e_numerator / e_denomenator)` into
+    // `base ^ (e_numerator / e_denomenator)` or converting
+    // `base ^ (-1 * e_numerator / e_denomenator)` into
+    // `(1 / base) ^ (e_numerator / e_denomenator)`
     if exponent.is_negative() {
         base = base.inv();
     }
-
-    let (exp_num, exp_denom) = match exponent.into_raw() {
+    let (e_numerator, e_denomenator) = match exponent.into_raw() {
         (num, denom) => (
             num.abs().to_biguint().unwrap(),
             denom.abs().to_biguint().unwrap(),
         ),
     };
 
-    // Step 2: Convert `b^(n/d)` to `(b^n)^(1/d)` and compute `r = b^n` so we are left with
-    // `r^(1/d)`.
-    let radicand = base.pow(exp_num);
+    // Step 2: Convert `base ^ (e_numerator / e_denomenator)` to
+    // `(base ^ e_numerator)^(1 / e_denomenator)`, then convert that to
+    // `sign * radicand ^ (1 / degree)` where `radicand = base ^ e_numerator` and
+    // `degree = e_denomenator`.
+    let radicand = base.pow(e_numerator);
 
-    // Step 3: Newton's Method
-    // Given `r` and `d`, we want to compute `r^(1/d)`. We will call the result `x`.
-    // So `r^(1/d) = x`, or `r = x^d`.
-    // Newton's method concerns finding when a function reaches 0. So we will make our function
-    // `f(x) = x^d - r`.
-    // Newton's method can be summarized as iterations of `x_n+1 = x_n - f(x_n)/f'(x_n)`.
-    // (Using `x` for `x_n` below, for brevity)
-    // `x_n+1 = x - (x^d - r)/(d * x^(d - 1))`
-    // `x_n+1 = x + (r - x^d)/(d * x^(d - 1))`
-    // `x_n+1 = (r - x^d + (x * d * x^(d - 1)))/(d * x^(d - 1))`
-    // `x_n+1 = (r - x^d + d*x^d)/(d * x^(d - 1))
-    // `x_n+1 = (r + (d - 1)*x^d)/(d * x^(d - 1))
-
-    // Step 3.1: Rename, convert, and pre-calculate a few things.
-    let degree = exp_denom;
-    let one = BigUint::from(1u8);
-    let one_signed = BigInt::from(1);
-    let degree_ratio: BigRational = BigRational::from(BigInt::from(degree.clone()));
-    let degree_dec: BigUint = &degree - &one;
-    let degree_dec_ratio: BigRational = BigRational::from(BigInt::from(degree_dec.clone()));
-    // We are actually going to add one additional digit of precision. This prevents a rounding
-    // error from making our last guaranteed digit wrong.
-    let precision = BigUint::from(precision + 1);
-    let radix = BigInt::from(radix);
-    // The largest amount we are okay with being wrong by.
-    let max_error = BigRational::new(one_signed.clone(), radix.pow(precision).into());
-    let f_magnitude = |x: &BigInt| -> BigRational {
-        (BigRational::from(x.clone()).pow(&degree) - &radicand).abs()
-    };
-    let next_x = |x: BigRational| -> BigRational {
-        (&radicand + &degree_dec_ratio * x.clone().pow(&degree))
-            / (&degree_ratio * x.pow(&degree_dec))
-    };
-
-    // We are already done.
-    if degree == one {
+    // Step 2.1: If `e_denomenator` is `1`, we are already done.
+    if e_denomenator == BigUint::from(1u8) {
         return Ok(radicand);
     }
 
-    // Step 3.2: Input validation. This function currently cannot output complex numbers.
-    if radicand.is_negative() && degree.is_even() {
+    // Step 2.3: Input validation. This function currently cannot output complex numbers.
+    if radicand.is_negative() && e_denomenator.is_even() {
         return Err(ImaginaryResult);
     }
 
-    // Step 3.3: Use a binary search to find a good starting point for Newton's method. Otherwise
-    // it takes forever.
-    let mut x = {
-        let (mut lower_bound, mut upper_bound) = if radicand.is_negative() {
-            (radicand.to_integer(), BigInt::from(0))
+    let sign = BigInt::from(if radicand.is_negative() { -1 } else { 1 });
+    let radicand = radicand.abs();
+    let degree = e_denomenator;
+
+    // Step 3: Binary search for the correct value of `result`, where
+    // `result = radicand ^ (1 / degree)`. This feels like an ugly way to do this, but I think it
+    // will result in a simpler fraction than other mechanisms that use more complex math.
+    //
+    // I don't like the idea of doing a binary search over a non-integer range. It feels messy and
+    // full of footguns. So what we are going to do is define in advance the denominator that we
+    // are going to end up with, which will be `radix ^ precision`. Then we can search for the
+    // integer value of the numerator.
+
+    let result_denomenator = BigInt::from(radix).pow(precision);
+    let mut lower_bound = BigInt::from(0);
+    let mut upper_bound: BigInt = radicand.ceil().to_integer() * &result_denomenator;
+    let mut span: BigInt = &upper_bound - &lower_bound;
+    while span > BigInt::from(1) {
+        let guess_numerator: BigInt = &span / 2 + &lower_bound;
+        let guess = BigRational::new(guess_numerator.clone(), result_denomenator.clone());
+
+        // `(result) = radicand ^ (1 / degree)`. We can check our result be computing
+        // `result ^ degree = radicand` and checking the distance from radicand. In order
+        // to compute `floor(result)`, we want the closest number without going over.
+        let guessed_radicand = guess.clone().pow(&degree);
+        if guessed_radicand == radicand {
+            // We found the answer exactly. Return it.
+            return Ok(guess * sign);
+        } else if guessed_radicand > radicand {
+            // We overshot the correct value, we need to go back down.
+            upper_bound = guess_numerator;
+        } else { // guessed_radicand < radicand
+            lower_bound = guess_numerator;
+        }
+        span = &upper_bound - &lower_bound;
+    }
+    if upper_bound == lower_bound {
+        Ok(BigRational::new(lower_bound, result_denomenator) * sign)
+    } else {
+        if BigRational::from(upper_bound.clone()).pow(&degree) <= radicand {
+            Ok(BigRational::new(upper_bound, result_denomenator) * sign)
         } else {
-            (BigInt::from(0), radicand.to_integer())
-        };
-
-        let mut span = &upper_bound - &lower_bound;
-        while span > BigInt::ZERO {
-            let lower_guess: BigInt = (&upper_bound - &lower_bound) / 2 + &lower_bound;
-            let upper_guess: BigInt = &lower_guess + 1;
-
-            let lower_guess_error = f_magnitude(&lower_guess);
-            let upper_guess_error = f_magnitude(&upper_guess);
-
-            if lower_guess_error < upper_guess_error {
-                upper_bound = lower_guess;
-            } else {
-                lower_bound = upper_guess;
-            }
-
-            span = &upper_bound - &lower_bound;
-        }
-
-        let guess = upper_bound;
-
-        let error = f_magnitude(&guess);
-        let guess_ratio = BigRational::from(guess);
-        // Return early if it's an exact integer.
-        if error.is_zero() {
-            return Ok(guess_ratio);
-        }
-
-        guess_ratio
-    };
-
-    // Step 3.4: Newton's method
-    loop {
-        let prev_x = x.clone();
-        x = next_x(x);
-        let error = (&x - prev_x).abs();
-        if error <= max_error {
-            break;
+            Ok(BigRational::new(lower_bound, result_denomenator) * sign)
         }
     }
-
-    Ok(x)
 }
 
 #[cfg(test)]
