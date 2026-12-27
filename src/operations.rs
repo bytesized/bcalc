@@ -126,8 +126,35 @@ pub fn exponentiate(
     // integer value of the numerator.
 
     let result_denomenator = BigInt::from(radix).pow(precision);
+
+    // Step 3.1: The naive binary search with `upper_bound = radicand * result_denomenator` can
+    // take quite some time with larger values. It seems like each step of the binary search can
+    // take over a second because the numbers involved are so big.
+    // But at this point, the equation we are trying to solve is an integer root of a large number.
+    // `result` should generally be much closer to zero than `radicand`, especially for larger
+    // values of `degree`. So we are going to do some effort to find a smaller search space before
+    // the binary search. We will do this by searching for the proper magnitude of
+    // `result_numerator` and then using that to set the upper bound.
+    let mut upper_bound = BigInt::from(1);
+    // I like the idea of this being `radix` since `result_denominator` will be a multiple of
+    // `radix`, but I don't really want it to end up being `2` since we want this stage to be
+    // quick.
+    let magnitude_multiplier = BigInt::from(if radix < 8 { 10 } else { radix });
+    loop {
+        let guess = BigRational::new(upper_bound.clone(), result_denomenator.clone());
+        let guessed_radicand = guess.pow(&degree);
+        if guessed_radicand == radicand {
+            // We found the answer exactly. Return it.
+            return Ok(BigRational::new(upper_bound, result_denomenator) * sign);
+        } else if guessed_radicand > radicand {
+            // We overshot the correct value, so we are done.
+            break;
+        }
+        upper_bound *= &magnitude_multiplier;
+    }
+
+    // Step 3.2: Begin the actual binary search from here.
     let mut lower_bound = BigInt::from(0);
-    let mut upper_bound: BigInt = radicand.ceil().to_integer() * &result_denomenator;
     let mut span: BigInt = &upper_bound - &lower_bound;
     while span > BigInt::from(1) {
         let guess_numerator: BigInt = &span / 2 + &lower_bound;
@@ -135,10 +162,10 @@ pub fn exponentiate(
 
         // `result = radicand ^ (1 / degree)`. We can check our result be computing
         // `result ^ degree = radicand` and checking the distance from radicand.
-        let guessed_radicand = guess.clone().pow(&degree);
+        let guessed_radicand = guess.pow(&degree);
         if guessed_radicand == radicand {
             // We found the answer exactly. Return it.
-            return Ok(guess * sign);
+            return Ok(BigRational::new(guess_numerator, result_denomenator) * sign);
         } else if guessed_radicand > radicand {
             // We overshot the correct value, we need to go back down.
             upper_bound = guess_numerator;
