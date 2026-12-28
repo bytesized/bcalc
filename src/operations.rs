@@ -127,19 +127,16 @@ pub fn exponentiate(
 
     let result_denomenator = BigInt::from(radix).pow(precision);
 
-    // Step 3.1: The naive binary search with `upper_bound = radicand * result_denomenator` can
-    // take quite some time with larger values. It seems like each step of the binary search can
-    // take over a second because the numbers involved are so big.
-    // But at this point, the equation we are trying to solve is an integer root of a large number.
-    // `result` should generally be much closer to zero than `radicand`, especially for larger
-    // values of `degree`. So we are going to do some effort to find a smaller search space before
-    // the binary search. We will do this by searching for the proper magnitude of
-    // `result_numerator` and then using that to set the upper bound.
+    // Step 3.1: Find a good `upper_bound` and `lower_bound`. Start with low ones and work our way
+    // up exponentially, allowing us to find the approximate magnitude of the result. We want to
+    // start low because the operations are faster with lower numbers and because we are taking an
+    // integer root of a number, which is usually going to be closer to zero than the number.
     let mut upper_bound = BigInt::from(1);
+    let mut lower_bound = BigInt::from(0);
     // I like the idea of this being `radix` since `result_denominator` will be a multiple of
     // `radix`, but I don't really want it to end up being `2` since we want this stage to be
     // quick.
-    let magnitude_multiplier = BigInt::from(if radix < 8 { 10 } else { radix });
+    let magnitude_multiplier = BigInt::from(if radix < 8 { 8 } else { radix });
     loop {
         let guess = BigRational::new(upper_bound.clone(), result_denomenator.clone());
         let guessed_radicand = guess.pow(&degree);
@@ -147,16 +144,16 @@ pub fn exponentiate(
             // We found the answer exactly. Return it.
             return Ok(BigRational::new(upper_bound, result_denomenator) * sign);
         } else if guessed_radicand > radicand {
-            // We overshot the correct value, so we are done.
             break;
         }
+        lower_bound = upper_bound.clone();
         upper_bound *= &magnitude_multiplier;
     }
 
     // Step 3.2: Begin the actual binary search from here.
-    let mut lower_bound = BigInt::from(0);
     let mut span: BigInt = &upper_bound - &lower_bound;
-    while span > BigInt::from(1) {
+    let one = BigInt::from(1);
+    while span > one {
         let guess_numerator: BigInt = &span / 2 + &lower_bound;
         let guess = BigRational::new(guess_numerator.clone(), result_denomenator.clone());
 
@@ -174,14 +171,39 @@ pub fn exponentiate(
         }
         span = &upper_bound - &lower_bound;
     }
-    if upper_bound == lower_bound {
+
+    // Step 3.3: At this point, the un-rounded result must be in the range
+    // `lower_bound < result < lower_bound + 2`. Which means that we want to return `lower_bound`,
+    // `lower_bound + 1`, or `lower_bound + 2`.
+
+    // Narrow the range to `lower_bound < result < lower_bound + 1`.
+    if lower_bound != upper_bound {
+        let guess = BigRational::new(upper_bound.clone(), result_denomenator.clone());
+        let guessed_radicand = guess.pow(&degree);
+        if guessed_radicand == radicand {
+            // We found the answer exactly. Return it.
+            return Ok(BigRational::new(upper_bound, result_denomenator) * sign);
+        } else if guessed_radicand < radicand {
+            lower_bound = upper_bound;
+        }
+    }
+
+    // Now the result must be between `lower_bound` and `lower_bound + 1`. We just need to figure
+    // out which direction to round in. We do this by examining the value in the middle. If it's
+    // too high, the correct answer must be between the midpoint and `lower_bound`, so we round to
+    // `lower_bound`. If it's too low, the correct answer must be between the midpoint and
+    // `lower_bound + 1`, so we round up.
+    let guess = BigRational::new((&lower_bound * 2) + 1, &result_denomenator * 2);
+    let guessed_radicand = guess.clone().pow(&degree);
+    if guessed_radicand == radicand {
+        // We found the answer exactly.
+        Ok(guess * sign)
+    } else if guessed_radicand > radicand {
+        // The correct answer is is between `lower_bound` and the midpoint. Round down.
         Ok(BigRational::new(lower_bound, result_denomenator) * sign)
     } else {
-        if BigRational::from(upper_bound.clone()).pow(&degree) <= radicand {
-            Ok(BigRational::new(upper_bound, result_denomenator) * sign)
-        } else {
-            Ok(BigRational::new(lower_bound, result_denomenator) * sign)
-        }
+        // The correct answer is between the midpoint and `lower_bound + 1`. Round up.
+        Ok(BigRational::new(lower_bound + 1, result_denomenator) * sign)
     }
 }
 
